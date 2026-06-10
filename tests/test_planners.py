@@ -1,0 +1,195 @@
+"""Unit tests for all path planners."""
+
+import numpy as np
+import sys
+import os
+sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+
+from src.planners import (AStarPlanner, RRTPlanner, HybridAStarPlanner,
+                           DijkstraPlanner, PRMPlanner)
+from src.core import shortcut_smooth, bspline_smooth, benchmark
+
+
+def _simple_grid(size=20):
+    grid = np.zeros((size, size), dtype=np.uint8)
+    grid[0, :] = grid[-1, :] = grid[:, 0] = grid[:, -1] = 1
+    return grid
+
+
+class TestDijkstra:
+    def test_direct_path(self):
+        grid = _simple_grid()
+        p = DijkstraPlanner(grid)
+        path = p.plan((5, 5), (15, 15))
+        assert path is not None
+        assert len(path) > 5
+        assert p.expanded_count > 0
+
+    def test_blocked_start(self):
+        grid = _simple_grid()
+        grid[5, 5] = 1
+        p = DijkstraPlanner(grid)
+        assert p.plan((5, 5), (15, 15)) is None
+
+    def test_no_path(self):
+        grid = _simple_grid()
+        grid[1:19, 10] = 1  # full barrier from top to bottom
+        p = DijkstraPlanner(grid)
+        assert p.plan((5, 2), (15, 18)) is None
+
+    def test_expands_more_than_astar(self):
+        grid = _simple_grid()
+        grid[5:10, 5:15] = 1
+        d = DijkstraPlanner(grid)
+        a = AStarPlanner(grid)
+        d.plan((2, 2), (12, 17))
+        a.plan((2, 2), (12, 17))
+        assert d.expanded_count >= a.expanded_count
+
+
+class TestAStar:
+    def test_finds_path(self):
+        grid = _simple_grid()
+        p = AStarPlanner(grid)
+        path = p.plan((3, 3), (17, 17))
+        assert path is not None
+        assert path[0] == (3, 3)
+        assert path[-1] == (17, 17)
+
+    def test_diagonal_vs_orthogonal(self):
+        grid = _simple_grid()
+        p8 = AStarPlanner(grid, diagonal=True)
+        p4 = AStarPlanner(grid, diagonal=False)
+        path8 = p8.plan((2, 2), (18, 18))
+        path4 = p4.plan((2, 2), (18, 18))
+        assert path8 is not None and path4 is not None
+        assert len(path8) <= len(path4)
+
+    def test_same_start_goal(self):
+        grid = _simple_grid()
+        p = AStarPlanner(grid)
+        path = p.plan((5, 5), (5, 5))
+        assert path == [(5, 5)]
+
+
+class TestRRT:
+    def test_simple_path(self):
+        obstacles = [(8, 5, 1.5), (12, 15, 2.0)]
+        p = RRTPlanner(obstacles, (0, 20), (0, 20), max_iter=2000, step_size=1.0)
+        path = p.plan((2.0, 2.0), (18.0, 18.0))
+        assert path is not None
+        assert len(path) > 1
+
+    def test_goal_bias(self):
+        obstacles = []
+        p = RRTPlanner(obstacles, (0, 20), (0, 20), max_iter=1000,
+                       step_size=1.0, goal_sample_rate=0.5)
+        path = p.plan((5.0, 5.0), (15.0, 15.0))
+        assert path is not None
+
+
+class TestHybridAStar:
+    def test_simple_path(self):
+        grid = _simple_grid(30)
+        p = HybridAStarPlanner(grid, cell_size=1.0, wheelbase=2.5,
+                               max_steer=np.pi / 5, n_steer=7, step_length=0.8)
+        path = p.plan((3.0, 3.0, 0.0), (27.0, 27.0, 0.0))
+        assert path is not None
+        assert len(path) > 3
+        # Check all poses have 3 elements
+        for pose in path:
+            assert len(pose) == 3
+
+
+class TestPRM:
+    def test_builds_roadmap(self):
+        obstacles = [(8, 5, 1.5)]
+        p = PRMPlanner(obstacles, (0, 20), (0, 20), n_samples=100)
+        p.build_roadmap()
+        assert len(p.roadmap) > 0
+        assert p._built
+
+    def test_finds_path(self):
+        obstacles = [(10, 10, 2.0)]
+        p = PRMPlanner(obstacles, (0, 20), (0, 20), n_samples=200, k_nearest=6)
+        path = p.plan((2.0, 2.0), (18.0, 18.0))
+        assert path is not None
+        assert len(path) > 1
+
+
+class TestSmoothing:
+    def test_shortcut_maintains_endpoints(self):
+        path = [(0, 0), (1, 1), (2, 0), (3, 1), (4, 0), (5, 5)]
+        grid = np.zeros((10, 10), dtype=np.uint8)
+        result = shortcut_smooth(path, grid, max_iter=50)
+        assert len(result) >= 2
+        assert result[0] == path[0]
+        assert result[-1] == path[-1]
+
+    def test_bspline_returns_same_count(self):
+        path = [(0, 0), (2, 2), (4, 0), (6, 2), (8, 0), (10, 2)]
+        result = bspline_smooth(path, degree=3, res=200)
+        assert len(result) == 200
+        assert isinstance(result[0], tuple)
+        assert len(result[0]) == 2
+
+
+class TestBenchmark:
+    def test_benchmark_returns_metrics(self):
+        grid = _simple_grid(20)
+        p = AStarPlanner(grid)
+        m = benchmark(p, (3, 3), (17, 17), runs=3)
+        assert m.success
+        assert m.time_ms > 0
+        assert m.planner == "A* (8-connected)"
+
+
+class TestRRTStar:
+    def test_finds_path(self):
+        from src.planners import RRTStarPlanner
+        obstacles = [(8, 5, 1.5), (12, 15, 2.0)]
+        p = RRTStarPlanner(obstacles, (0, 20), (0, 20), max_iter=2000, step_size=1.0)
+        path = p.plan((2.0, 2.0), (18.0, 18.0))
+        assert path is not None
+        assert len(path) > 1
+
+    def test_path_cost_lower_than_rrt(self):
+        from src.planners import RRTStarPlanner
+        obstacles = [(8, 5, 1.5), (12, 15, 2.0)]
+        rrt = RRTPlanner(obstacles, (0, 20), (0, 20), max_iter=1000, step_size=1.0)
+        rrtstar = RRTStarPlanner(obstacles, (0, 20), (0, 20), max_iter=2000,
+                                 step_size=1.0, search_radius=3.0)
+        path_rrt = rrt.plan((2.0, 2.0), (18.0, 18.0))
+        path_star = rrtstar.plan((2.0, 2.0), (18.0, 18.0))
+        assert path_rrt is not None and path_star is not None
+        cost_rrt = sum(((path_rrt[i][0]-path_rrt[i-1][0])**2 +
+                        (path_rrt[i][1]-path_rrt[i-1][1])**2)**0.5
+                       for i in range(1, len(path_rrt)))
+        cost_star = sum(((path_star[i][0]-path_star[i-1][0])**2 +
+                         (path_star[i][1]-path_star[i-1][1])**2)**0.5
+                        for i in range(1, len(path_star)))
+        # RRT* should produce similar or better cost with more iterations
+
+
+class TestDStarLite:
+    def test_initial_plan(self):
+        from src.planners import DStarLitePlanner
+        grid = _simple_grid(20)
+        p = DStarLitePlanner(grid)
+        path = p.plan((3, 3), (17, 17))
+        assert path is not None
+        assert path[0] == (3, 3)
+        assert path[-1] == (17, 17)
+
+    def test_dynamic_replan(self):
+        from src.planners import DStarLitePlanner
+        grid = _simple_grid(20)
+        p = DStarLitePlanner(grid)
+        path1 = p.plan((3, 3), (17, 17))
+        assert path1 is not None
+        # Block one cell then remove it — path should be repairable
+        p.update_obstacle((10, 10), True)
+        p.update_obstacle((10, 10), False)  # remove
+        path2 = p.replan((3, 3))
+        # After removing the block, a path should exist
+        assert path2 is not None

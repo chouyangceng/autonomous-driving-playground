@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.so
+.Python
+venv/
+env/
+.venv/
+*.png
+*.gif
+*.mp4
+.DS_Store
+.pytest_cache/
