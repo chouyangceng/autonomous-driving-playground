@@ -46,6 +46,12 @@ class TestDijkstra:
         a.plan((2, 2), (12, 17))
         assert d.expanded_count >= a.expanded_count
 
+    def test_rejects_out_of_bounds_points(self):
+        grid = _simple_grid()
+        p = DijkstraPlanner(grid)
+        assert p.plan((-1, 1), (5, 5)) is None
+        assert p.plan((5, 5), (20, 5)) is None
+
 
 class TestAStar:
     def test_finds_path(self):
@@ -70,6 +76,21 @@ class TestAStar:
         p = AStarPlanner(grid)
         path = p.plan((5, 5), (5, 5))
         assert path == [(5, 5)]
+
+    def test_rejects_out_of_bounds_points(self):
+        grid = _simple_grid()
+        p = AStarPlanner(grid)
+        assert p.plan((-1, 1), (5, 5)) is None
+        assert p.plan((5, 5), (20, 5)) is None
+
+    def test_does_not_cut_diagonal_corner(self):
+        grid = np.zeros((5, 5), dtype=np.uint8)
+        grid[1, 2] = 1
+        grid[2, 1] = 1
+        p = AStarPlanner(grid, diagonal=True)
+        path = p.plan((1, 1), (2, 2))
+        assert path is not None
+        assert path[1] != (2, 2)
 
 
 class TestRRT:

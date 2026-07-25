@@ -10,15 +10,18 @@ import numpy as np
 from typing import List, Tuple, Optional
 
 from ..core.base import BasePlanner
+from ..core.grid import diagonal_is_clear, is_valid_cell, is_valid_point
 
 
 class DijkstraPlanner(BasePlanner):
     """Uniform-cost grid search (A* with zero heuristic)."""
 
-    def __init__(self, grid: np.ndarray, diagonal: bool = True):
+    def __init__(self, grid: np.ndarray, diagonal: bool = True,
+                 prevent_corner_cutting: bool = True):
         self.grid = grid.astype(np.uint8)
         self.rows, self.cols = grid.shape
         self.diagonal = diagonal
+        self.prevent_corner_cutting = prevent_corner_cutting
         self._moves = self._build_moveset()
         self.expanded_count = 0
 
@@ -34,7 +37,9 @@ class DijkstraPlanner(BasePlanner):
         return orthogonal
 
     def plan(self, start: Tuple[int, int], goal: Tuple[int, int]) -> Optional[List[Tuple[int, int]]]:
-        if self.grid[start] or self.grid[goal]:
+        if not is_valid_point(self.grid, start) or not is_valid_point(self.grid, goal):
+            return None
+        if not is_valid_cell(self.grid, start) or not is_valid_cell(self.grid, goal):
             return None
 
         g_score = {start: 0.0}
@@ -59,6 +64,10 @@ class DijkstraPlanner(BasePlanner):
                 if not (0 <= nr < self.rows and 0 <= nc < self.cols):
                     continue
                 if self.grid[nr, nc]:
+                    continue
+                if self.prevent_corner_cutting and not diagonal_is_clear(
+                    self.grid, current[0], current[1], nr, nc
+                ):
                     continue
 
                 tentative_g = g_score[current] + move_cost

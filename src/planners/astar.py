@@ -5,15 +5,18 @@ import numpy as np
 from typing import List, Tuple, Optional, Callable
 
 from ..core.base import BasePlanner
+from ..core.grid import diagonal_is_clear, is_valid_cell, is_valid_point
 
 
 class AStarPlanner(BasePlanner):
     """A* grid-based path planner with 8-connected neighborhood."""
 
-    def __init__(self, grid: np.ndarray, diagonal: bool = True):
+    def __init__(self, grid: np.ndarray, diagonal: bool = True,
+                 prevent_corner_cutting: bool = True):
         self.grid = grid.astype(np.uint8)
         self.rows, self.cols = grid.shape
         self.diagonal = diagonal
+        self.prevent_corner_cutting = prevent_corner_cutting
         self._moves = self._build_moveset()
         self.expanded_count = 0
 
@@ -43,7 +46,9 @@ class AStarPlanner(BasePlanner):
         Returns shortest path from start to goal as list of (row, col),
         or None if no path exists.
         """
-        if self.grid[start] or self.grid[goal]:
+        if not is_valid_point(self.grid, start) or not is_valid_point(self.grid, goal):
+            return None
+        if not is_valid_cell(self.grid, start) or not is_valid_cell(self.grid, goal):
             return None
 
         g_score = {start: 0.0}
@@ -68,6 +73,10 @@ class AStarPlanner(BasePlanner):
                 if not (0 <= nr < self.rows and 0 <= nc < self.cols):
                     continue
                 if self.grid[nr, nc]:
+                    continue
+                if self.prevent_corner_cutting and not diagonal_is_clear(
+                    self.grid, current[0], current[1], nr, nc
+                ):
                     continue
 
                 tentative_g = g_score[current] + move_cost

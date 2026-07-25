@@ -104,6 +104,7 @@ pytest tests/ -v
 - **连通性**: 8-connected with √2 diagonal cost
 - **启发函数**: Octile distance (admissible & consistent for 8-connected grids)
 - **复杂度**: O(N log N)，实际展开节点远少于 Dijkstra
+- **安全性**: 默认拒绝从两个障碍物夹角“斜穿”的 corner-cutting，并对越界起点/终点返回无路径结果
 
 ### RRT (Rapidly-exploring Random Tree)
 - **搜索空间**: Continuous (x, y)
