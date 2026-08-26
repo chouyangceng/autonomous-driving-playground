@@ -4,7 +4,7 @@
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Tests](https://img.shields.io/badge/tests-pytest-green)]()
 
-五种经典路径规划算法的Python实现与可视化对比——覆盖了ROS2 Nav2和自动驾驶量产系统中使用的核心算法。
+七种经典路径规划算法的 Python 实现与可视化对比——覆盖了 ROS2 Nav2 和自动驾驶系统常见的核心方法。
 
 基准工具对重复运行报告成功率、平均耗时/方差和几何路径长度；随机规划器可指定种子，并在运行后恢复调用者的 NumPy 随机状态。
 
@@ -18,9 +18,11 @@ Five path planning algorithms implemented in Python with visual comparison — a
 
 - **图搜索**：Dijkstra（无启发式基线）和 A*（启发式引导），展示启发函数对搜索效率的加速作用
 - **采样规划**：RRT（快速随机探索树）和 PRM（概率路线图），适用于高维连续空间
+- **渐近优化与增量重规划**：RRT* 通过 rewiring 持续降低路径代价，D* Lite 在地图变化后修复既有搜索树
 - **运动学约束**：Hybrid A* 引入自行车模型的转向约束，是 Apollo/ Autoware 的标配规划器
 - **后处理**：shortcutting 路径修剪 + B-spline 平滑，将离散路径转化为可行驶的连续曲线
 - **Benchmark**：一键对比所有算法的耗时、展开节点数和路径长度
+- **风险基准**：同一障碍场景重复运行 7 个规划器，比较成功率、加密碰撞检查、最小净空、路径长度和转角负担
 
 ---
 
@@ -31,8 +33,10 @@ Five path planning algorithms implemented in Python with visual comparison — a
 | **Dijkstra** | Discrete grid | 8-connected | Uniform-cost baseline (uniform-cost search) |
 | **A\*** | Discrete grid | 8-connected | Global path planning (Nav2 Global Planner) |
 | **RRT** | Continuous 2D | Omnidirectional | Sampling-based anytime planning, 高维空间 |
+| **RRT\*** | Continuous 2D | Omnidirectional | Asymptotically optimal sampling + rewiring |
 | **PRM** | Continuous 2D | Omnidirectional | Multi-query in static maps, 仓储AMR离线建图 |
 | **Hybrid A\*** | Continuous (x,y,θ) | Bicycle model | Kinematic-constrained, 自主泊车/窄道通行 |
+| **D\* Lite** | Discrete grid | Incremental repair | Dynamic obstacle updates / 动态重规划 |
 
 ---
 
@@ -58,6 +62,9 @@ python demo.py --save
 # Benchmark all planners / 性能对比
 python demo.py --bench
 
+# Reproducible safety–efficiency study with JSON/CSV/three figures
+python experiments/risk_benchmark.py --fast --seed 7
+
 # Search animation / 搜索过程动画
 python demo.py --animate astar       # A* 展开过程
 python demo.py --animate rrt         # RRT 树生长过程
@@ -81,12 +88,15 @@ pytest tests/ -v
 │   │   ├── astar.py             # A* with octile heuristic
 │   │   ├── rrt.py               # RRT with goal biasing
 │   │   ├── prm.py               # PRM: sample → connect → A*
-│   │   └── hybrid_astar.py      # Kinematic bicycle model + A*
+│   │   ├── hybrid_astar.py      # Kinematic bicycle model + A*
+│   │   ├── d_star_lite.py       # Incremental dynamic replanning
+│   │   └── rrt_star.py          # Asymptotically optimal sampling planner
 │   └── utils/
 │       └── visualization.py     # Matplotlib plotting + animation helpers
 ├── tests/
 │   └── test_planners.py         # pytest unit tests
 ├── demo.py                      # Main demo entry point
+├── experiments/risk_benchmark.py # Safety–efficiency reproducible study
 ├── output/                      # Generated PNG/GIF output
 └── requirements.txt
 ```
@@ -147,6 +157,14 @@ These algorithms form the foundation of production autonomous driving stacks:
 - **Autoware / Nav2**: A* variants serve as global planners in ROS2 Navigation2
 - **L4 parking systems**: Hybrid A* is the standard approach for tight-maneuver planning
 - **Warehouse AMR**: PRM enables offline roadmap construction for fleet-level multi-query planning
+
+## Safety–Efficiency Benchmark / 安全—效率基准
+
+`experiments/risk_benchmark.py` 将网格、采样和运动学约束规划器放在同一组圆形障碍中。
+网格算法使用圆形障碍的栅格化版本，连续算法使用原始圆；每次随机运行重新构建规划器，避免
+PRM 复用第一次 roadmap 造成虚假的零方差。路径质量沿每条线段加密采样，检查线段中间碰撞，
+并报告最坏运行净空、无碰撞率和 RMS waypoint 转角。当前净空是路径中心到障碍边界的距离，
+尚未包含车辆外形膨胀、定位误差或动态障碍预测。
 
 ---
 

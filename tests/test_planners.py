@@ -7,7 +7,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from src.planners import (AStarPlanner, RRTPlanner, HybridAStarPlanner,
                            DijkstraPlanner, PRMPlanner)
-from src.core import shortcut_smooth, bspline_smooth, benchmark
+from src.core import (
+    benchmark,
+    bspline_smooth,
+    evaluate_circle_path,
+    evaluate_grid_path,
+    shortcut_smooth,
+)
 
 
 def _simple_grid(size=20):
@@ -200,6 +206,47 @@ class TestBenchmark:
         assert first.path_cost_std == second.path_cost_std
         assert actual_next == expected_next
 
+    def test_grid_path_quality_reports_clearance_collision_and_turning(self):
+        grid = np.zeros((12, 12), dtype=np.uint8)
+        grid[5, 5] = 1
+        safe = evaluate_grid_path([(2, 2), (2, 9), (9, 9)], grid)
+        collision = evaluate_grid_path([(1, 1), (9, 9)], grid)
+        assert safe.collision_free
+        assert safe.minimum_clearance > 2.0
+        assert safe.turn_rms_deg == 90.0
+        assert not collision.collision_free
+        assert collision.minimum_clearance == 0.0
+
+    def test_circle_path_quality_accounts_for_obstacle_radius(self):
+        obstacles = [(5.0, 5.0, 2.0)]
+        safe = evaluate_circle_path([(0.0, 0.0), (0.0, 10.0)], obstacles)
+        collision = evaluate_circle_path([(0.0, 0.0), (10.0, 10.0)], obstacles)
+        assert safe.minimum_clearance == 3.0
+        assert safe.collision_free
+        assert collision.minimum_clearance == 0.0
+        assert not collision.collision_free
+
+    def test_benchmark_aggregates_quality_without_changing_success_semantics(self):
+        grid = np.zeros((10, 10), dtype=np.uint8)
+
+        class FixedPlanner:
+            name = "fixed"
+
+            def plan(self, start, goal):
+                return [start, (start[0], goal[1]), goal]
+
+        metrics = benchmark(
+            FixedPlanner(),
+            (1, 1),
+            (8, 8),
+            runs=2,
+            quality_evaluator=lambda path: evaluate_grid_path(path, grid),
+        )
+        assert metrics.success_rate == 1.0
+        assert metrics.collision_free_rate == 1.0
+        assert metrics.minimum_clearance > 0.0
+        assert metrics.turn_rms_deg == 90.0
+
 
 class TestRRTStar:
     def test_finds_path(self):
@@ -250,3 +297,21 @@ class TestDStarLite:
         path2 = p.replan((3, 3))
         # After removing the block, a path should exist
         assert path2 is not None
+
+    def test_does_not_cut_diagonal_obstacle_corner(self):
+        from src.planners import DStarLitePlanner
+
+        grid = np.zeros((6, 6), dtype=np.uint8)
+        grid[2, 3] = 1
+        grid[3, 2] = 1
+        planner = DStarLitePlanner(grid)
+        path = planner.plan((2, 2), (4, 4))
+        assert path is not None
+        assert path[1] != (3, 3)
+
+    def test_rejects_out_of_bounds_points(self):
+        from src.planners import DStarLitePlanner
+
+        planner = DStarLitePlanner(_simple_grid(10))
+        assert planner.plan((-1, 1), (8, 8)) is None
+        assert planner.plan((1, 1), (10, 8)) is None

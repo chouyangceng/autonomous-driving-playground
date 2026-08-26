@@ -11,15 +11,18 @@ import heapq
 import numpy as np
 from typing import List, Tuple, Optional, Dict, Set
 from ..core.base import BasePlanner
+from ..core.grid import diagonal_is_clear, is_valid_cell, is_valid_point
 
 
 class DStarLitePlanner(BasePlanner):
     """Incremental replanning: update obstacles → repair path (not re-plan)."""
 
-    def __init__(self, grid: np.ndarray, diagonal: bool = True):
+    def __init__(self, grid: np.ndarray, diagonal: bool = True,
+                 prevent_corner_cutting: bool = True):
         self.grid = grid.astype(np.uint8).copy()
         self.rows, self.cols = grid.shape
         self.diagonal = diagonal
+        self.prevent_corner_cutting = prevent_corner_cutting
         self._km = 0.0
         self._g: Dict[Tuple, float] = {}
         self._rhs: Dict[Tuple, float] = {}
@@ -61,6 +64,10 @@ class DStarLitePlanner(BasePlanner):
             for dr, dc, cost in self._moves:
                 vr, vc = ur + dr, uc + dc
                 if 0 <= vr < self.rows and 0 <= vc < self.cols and not self.grid[vr, vc]:
+                    if self.prevent_corner_cutting and not diagonal_is_clear(
+                        self.grid, ur, uc, vr, vc
+                    ):
+                        continue
                     candidate = self._g.get((vr, vc), float("inf")) + cost
                     if candidate < best:
                         best = candidate
@@ -106,7 +113,9 @@ class DStarLitePlanner(BasePlanner):
 
     def plan(self, start: Tuple[int, int], goal: Tuple[int, int]) -> Optional[List[Tuple[int, int]]]:
         """Initial plan (or re-plan after map changes)."""
-        if self.grid[start] or self.grid[goal]:
+        if not is_valid_point(self.grid, start) or not is_valid_point(self.grid, goal):
+            return None
+        if not is_valid_cell(self.grid, start) or not is_valid_cell(self.grid, goal):
             return None
 
         self._start = start
@@ -141,6 +150,10 @@ class DStarLitePlanner(BasePlanner):
                     continue
                 if self.grid[nr, nc] or n in visited:
                     continue
+                if self.prevent_corner_cutting and not diagonal_is_clear(
+                    self.grid, cr, cc, nr, nc
+                ):
+                    continue
                 g_n = self._g.get(n, float("inf"))
                 if g_n < best_g:
                     best_g = g_n
@@ -161,6 +174,10 @@ class DStarLitePlanner(BasePlanner):
             return
         self.grid[r, c] = 1 if is_obstacle else 0
         self._update_vertex(cell)
+        for dr, dc, _ in self._moves:
+            nr, nc = r + dr, c + dc
+            if 0 <= nr < self.rows and 0 <= nc < self.cols:
+                self._update_vertex((nr, nc))
 
     def replan(self, start: Tuple[int, int]) -> Optional[List[Tuple[int, int]]]:
         """Repair path after map changes (more efficient than calling plan())."""
