@@ -19,6 +19,9 @@ if "--save" in sys.argv or "--animate" in sys.argv:
     import matplotlib
     matplotlib.use("Agg")
 
+import matplotlib.pyplot as plt
+from matplotlib import patches
+
 sys.path.insert(0, os.path.dirname(__file__))
 from src.planners import (AStarPlanner, RRTPlanner, HybridAStarPlanner,
                            DijkstraPlanner, PRMPlanner)
