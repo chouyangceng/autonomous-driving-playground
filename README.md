@@ -62,8 +62,8 @@ python demo.py --save
 # Benchmark all planners / 性能对比
 python demo.py --bench
 
-# Reproducible safety–efficiency study with JSON/CSV/three figures
-python experiments/risk_benchmark.py --fast --seed 7
+# Reproducible safety-efficiency study with JSON/CSV/three figures
+python experiments/risk_benchmark.py --fast --seed 7 --footprint-radius 0.9
 
 # Search animation / 搜索过程动画
 python demo.py --animate astar       # A* 展开过程
@@ -133,6 +133,7 @@ pytest tests/ -v
 - **状态空间**: (x, y, θ) — θ 离散化为 36 bins (10°分辨率)
 - **运动学模型**: Kinematic bicycle model，可配置轴距和最大转向角
 - **运动基元**: 3-7 个转向角 × 自行车模型积分 = 圆弧轨迹
+- **连续碰撞检查**: 每个圆弧以亚网格步长积分并保留稠密轨迹，目标连接同样加密检查
 - **启发函数**: Euclidean 距离 + 角度偏差加权
 - **后处理**: Shortcutting 修剪冗余节点 → B-spline 生成平滑连续路径
 - **参考文献**: Dolgov et al., "Path Planning for Autonomous Vehicles in Unknown Semi-structured Environments" (2010)
@@ -158,13 +159,13 @@ These algorithms form the foundation of production autonomous driving stacks:
 - **L4 parking systems**: Hybrid A* is the standard approach for tight-maneuver planning
 - **Warehouse AMR**: PRM enables offline roadmap construction for fleet-level multi-query planning
 
-## Safety–Efficiency Benchmark / 安全—效率基准
+## Safety-Efficiency Benchmark / 安全-效率基准
 
 `experiments/risk_benchmark.py` 将网格、采样和运动学约束规划器放在同一组圆形障碍中。
 网格算法使用圆形障碍的栅格化版本，连续算法使用原始圆；每次随机运行重新构建规划器，避免
 PRM 复用第一次 roadmap 造成虚假的零方差。路径质量沿每条线段加密采样，检查线段中间碰撞，
-并报告最坏运行净空、无碰撞率和 RMS waypoint 转角。当前净空是路径中心到障碍边界的距离，
-尚未包含车辆外形膨胀、定位误差或动态障碍预测。
+并报告最坏运行净空、无碰撞率和 RMS waypoint 转角。研究默认用半径 0.9 的圆形车辆外形
+对所有规划器的障碍做一致膨胀，并从车身边界计算净空；定位误差和动态障碍预测仍未纳入。
 
 ---
 

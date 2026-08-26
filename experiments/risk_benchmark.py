@@ -48,9 +48,12 @@ def run_study(
     seed: int = 7,
     fast: bool = False,
     overwrite: bool = False,
+    footprint_radius: float = 0.9,
 ) -> Path:
     if not isinstance(seed, int) or isinstance(seed, bool) or seed < 0:
         raise ValueError("seed must be a non-negative integer")
+    if not np.isfinite(footprint_radius) or footprint_radius < 0:
+        raise ValueError("footprint_radius must be finite and non-negative")
     output = Path(output_dir)
     if output.exists() and any(output.iterdir()) and not overwrite:
         raise FileExistsError(f"output directory is not empty: {output}")
@@ -59,7 +62,10 @@ def run_study(
     grid_size = 40
     circles = [(12.0, 10.0, 3.0), (21.0, 20.0, 4.0), (29.0, 30.0, 3.0),
                (10.0, 29.0, 2.5), (31.0, 11.0, 2.5)]
-    grid = _rasterize(grid_size, circles)
+    planning_circles = [
+        (x, y, radius + footprint_radius) for x, y, radius in circles
+    ]
+    grid = _rasterize(grid_size, planning_circles)
     start_grid, goal_grid = (3, 3), (36, 36)
     start_xy, goal_xy = (3.0, 3.0), (36.0, 36.0)
     start_hybrid, goal_hybrid = (3.0, 3.0, np.pi / 4), (36.0, 36.0, np.pi / 4)
@@ -68,7 +74,9 @@ def run_study(
     prm_samples = 260 if fast else 700
 
     grid_quality = lambda path: evaluate_grid_path(path, grid)
-    circle_quality = lambda path: evaluate_circle_path(path, circles)
+    circle_quality = lambda path: evaluate_circle_path(
+        path, circles, footprint_radius=footprint_radius
+    )
     hybrid_quality = lambda path: evaluate_grid_path(path, grid, coordinate_order="xy")
     specs = [
         ("Dijkstra", lambda: DijkstraPlanner(grid), start_grid, goal_grid, grid_quality, "grid"),
@@ -76,7 +84,7 @@ def run_study(
         ("D* Lite", lambda: DStarLitePlanner(grid), start_grid, goal_grid, grid_quality, "grid"),
         (
             "RRT",
-            lambda: RRTPlanner(circles, (0, grid_size), (0, grid_size), max_iter=sampling_iterations),
+            lambda: RRTPlanner(planning_circles, (0, grid_size), (0, grid_size), max_iter=sampling_iterations),
             start_xy,
             goal_xy,
             circle_quality,
@@ -84,7 +92,7 @@ def run_study(
         ),
         (
             "RRT*",
-            lambda: RRTStarPlanner(circles, (0, grid_size), (0, grid_size), max_iter=sampling_iterations),
+            lambda: RRTStarPlanner(planning_circles, (0, grid_size), (0, grid_size), max_iter=sampling_iterations),
             start_xy,
             goal_xy,
             circle_quality,
@@ -92,7 +100,7 @@ def run_study(
         ),
         (
             "PRM",
-            lambda: PRMPlanner(circles, (0, grid_size), (0, grid_size), n_samples=prm_samples, k_nearest=9),
+            lambda: PRMPlanner(planning_circles, (0, grid_size), (0, grid_size), n_samples=prm_samples, k_nearest=9),
             start_xy,
             goal_xy,
             circle_quality,
@@ -137,7 +145,8 @@ def run_study(
         "obstacles": [list(item) for item in circles],
         "start": list(start_xy),
         "goal": list(goal_xy),
-        "clearance_semantics": "dense segment sampling; obstacle boundary to path center",
+        "vehicle_footprint_radius": footprint_radius,
+        "clearance_semantics": "dense segment sampling; obstacle boundary to vehicle body",
     }
     (output / "planner_metrics.json").write_text(
         json.dumps({"metadata": metadata, "planners": metrics}, indent=2, allow_nan=False) + "\n",
@@ -146,7 +155,10 @@ def run_study(
     _write_csv(output / "planner_metrics.csv", metrics)
     _write_tradeoff(output / "risk_tradeoff.png", metrics)
     _write_quality(output / "path_quality.png", metrics)
-    _write_paths(output / "scenario_paths.png", grid, circles, paths, start_xy, goal_xy)
+    _write_paths(
+        output / "scenario_paths.png", grid, circles, paths, start_xy, goal_xy,
+        footprint_radius,
+    )
     _write_summary(output / "summary.md", metadata, metrics)
     return output
 
@@ -182,7 +194,7 @@ def _write_tradeoff(path: Path, metrics: list[dict]) -> None:
         "RRT": (8, 6),
         "RRT*": (8, 6),
         "PRM": (8, 6),
-        "Hybrid A*": (-28, 34),
+        "Hybrid A*": (-28, -28),
     }
     for item in metrics:
         size = 45 + 110 * item["collision_free_rate"]
@@ -195,7 +207,7 @@ def _write_tradeoff(path: Path, metrics: list[dict]) -> None:
         )
     axis.set_xlabel("mean geometric path length")
     axis.set_ylabel("worst-run minimum clearance")
-    axis.set_title("Planner safety–efficiency trade-off")
+    axis.set_title("Planner safety-efficiency trade-off")
     axis.grid(alpha=0.25)
     axis.margins(x=0.05, y=0.12)
     figure.tight_layout()
@@ -225,7 +237,7 @@ def _write_quality(path: Path, metrics: list[dict]) -> None:
     plt.close(figure)
 
 
-def _write_paths(path: Path, grid, circles, paths, start, goal) -> None:
+def _write_paths(path: Path, grid, circles, paths, start, goal, footprint_radius) -> None:
     import matplotlib
 
     matplotlib.use("Agg")
@@ -236,6 +248,11 @@ def _write_paths(path: Path, grid, circles, paths, start, goal) -> None:
         axis.imshow(grid, origin="lower", cmap="Greys", extent=(0, grid.shape[1], 0, grid.shape[0]), alpha=0.35)
         for x, y, radius in circles:
             axis.add_patch(plt.Circle((x, y), radius, color="#d62828", alpha=0.22))
+            if footprint_radius:
+                axis.add_patch(plt.Circle(
+                    (x, y), radius + footprint_radius, fill=False,
+                    color="#d62828", linestyle="--", linewidth=0.8, alpha=0.55,
+                ))
         if planner_path:
             points = np.asarray(planner_path)[:, :2]
             if coordinate_order == "grid":
@@ -263,7 +280,7 @@ def _write_summary(path: Path, metadata: dict, metrics: list[dict]) -> None:
         for item in metrics
     ]
     text = [
-        "# 路径规划安全—效率基准",
+        "# 路径规划安全-效率基准",
         "",
         "## 结论",
         "",
@@ -278,11 +295,12 @@ def _write_summary(path: Path, metadata: dict, metrics: list[dict]) -> None:
         "## 可复现设置",
         "",
         f"- 种子：`{metadata['seed']}`；每个规划器独立运行 {metadata['runs_per_planner']} 次；起终点：{metadata['start']} → {metadata['goal']}。",
+        f"- 圆形车辆占用半径：`{metadata['vehicle_footprint_radius']}`；规划障碍按该半径膨胀，净空从车身边界计算。",
         "- 网格规划器、采样规划器与 Hybrid A* 使用同一组圆形障碍；圆形被栅格化给离散规划器使用。",
         "",
         "## 边界",
         "",
-        "- 当前净空以路径中心点到障碍边界计算，尚未膨胀车辆外形，也未加入定位误差和动态障碍预测。",
+        "- 当前使用圆形车辆外形；尚未加入朝向相关矩形包络、定位误差和动态障碍预测。",
         "- 运行时间受 Python、CPU 和随机采样影响；不能据此直接推断量产实时性能。",
     ]
     path.write_text("\n".join(text) + "\n", encoding="utf-8")
@@ -294,9 +312,11 @@ def main(argv=None):
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--fast", action="store_true")
     parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument("--footprint-radius", type=float, default=0.9)
     arguments = parser.parse_args(argv)
     return run_study(output_dir=arguments.output, seed=arguments.seed,
-                     fast=arguments.fast, overwrite=arguments.overwrite)
+                     fast=arguments.fast, overwrite=arguments.overwrite,
+                     footprint_radius=arguments.footprint_radius)
 
 
 if __name__ == "__main__":

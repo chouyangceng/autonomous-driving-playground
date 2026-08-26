@@ -114,19 +114,32 @@ def evaluate_grid_path(
     resolution: float = 1.0,
     coordinate_order: str = "row_col",
     sample_step: float = 0.25,
+    footprint_radius: float = 0.0,
 ) -> PathQuality:
-    """Measure dense path clearance against an occupancy grid."""
+    """Measure dense vehicle-body clearance against an occupancy grid."""
     from scipy.ndimage import distance_transform_edt
 
     occupancy = np.asarray(grid)
     if occupancy.ndim != 2 or occupancy.size == 0:
         raise ValueError("grid must be a non-empty two-dimensional array")
-    if resolution <= 0 or sample_step <= 0 or coordinate_order not in {"row_col", "xy"}:
+    if (
+        resolution <= 0
+        or sample_step <= 0
+        or not np.isfinite(footprint_radius)
+        or footprint_radius < 0
+        or coordinate_order not in {"row_col", "xy"}
+    ):
         raise ValueError("grid path quality configuration is invalid")
     points = _path_points(path)
     samples = _sample_polyline(points, sample_step / resolution)
     grid_coordinates = samples[:, [1, 0]] if coordinate_order == "xy" else samples
-    indices = np.rint(grid_coordinates).astype(int)
+    # Grid planners return integer cell indices; continuous XY poses occupy
+    # half-open cells [i,i+1) and must use the same floor convention as Hybrid A*.
+    indices = (
+        np.floor(grid_coordinates).astype(int)
+        if coordinate_order == "xy"
+        else np.rint(grid_coordinates).astype(int)
+    )
     in_bounds = (
         (indices[:, 0] >= 0)
         & (indices[:, 0] < occupancy.shape[0])
@@ -142,7 +155,9 @@ def evaluate_grid_path(
     if np.any(in_bounds):
         occupied = occupancy[indices[in_bounds, 0], indices[in_bounds, 1]].astype(bool)
         collision_free = collision_free and not bool(np.any(occupied))
-    minimum = float(np.min(clearances)) if collision_free else 0.0
+    raw_minimum = float(np.min(clearances)) if collision_free else 0.0
+    collision_free = collision_free and raw_minimum > footprint_radius
+    minimum = max(0.0, raw_minimum - footprint_radius) if collision_free else 0.0
     return _quality(points, minimum, collision_free)
 
 
@@ -151,10 +166,11 @@ def evaluate_circle_path(
     obstacles: Sequence[Sequence[float]],
     *,
     sample_step: float = 0.1,
+    footprint_radius: float = 0.0,
 ) -> PathQuality:
-    """Measure clearance from a continuous path to circular obstacles."""
-    if sample_step <= 0:
-        raise ValueError("sample_step must be positive")
+    """Measure vehicle-body clearance from a path to circular obstacles."""
+    if sample_step <= 0 or not np.isfinite(footprint_radius) or footprint_radius < 0:
+        raise ValueError("path quality configuration is invalid")
     points = _path_points(path)
     circles = np.asarray(obstacles, dtype=float)
     if circles.size == 0:
@@ -174,7 +190,7 @@ def evaluate_circle_path(
         center_distances = np.linalg.norm(
             samples[:, None, :] - circles[None, :, :2], axis=2
         )
-        signed_clearance = center_distances - circles[None, :, 2]
+        signed_clearance = center_distances - circles[None, :, 2] - footprint_radius
         raw_minimum = float(np.min(signed_clearance))
         collision_free = raw_minimum > 0.0
         minimum = max(0.0, raw_minimum)

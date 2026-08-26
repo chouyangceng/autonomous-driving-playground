@@ -2,7 +2,7 @@
 
 import numpy as np
 import heapq
-from math import pi, sin, cos
+from math import ceil, cos, pi, sin, tan
 from typing import List, Tuple, Optional
 
 from ..core.base import BasePlanner
@@ -42,20 +42,54 @@ class HybridAStarPlanner(BasePlanner):
         self.max_expand = max_expand
 
     def _primitives(self):
-        """Yields (dx, dy, dtheta, cost)."""
-        steers = np.linspace(-self.max_steer, self.max_steer, self.n_steer)
-        for delta in steers:
-            if abs(delta) < 1e-8:
-                yield (self.step_length, 0.0, 0.0, self.step_length)
+        """Yield steering angles for fixed-length bicycle-model arcs."""
+        yield from np.linspace(-self.max_steer, self.max_steer, self.n_steer)
+
+    def _simulate_primitive(self, state, steer):
+        """Integrate and collision-check one arc at sub-cell resolution."""
+        x, y, theta = state
+        points = []
+        samples = max(2, ceil(self.step_length / (0.2 * self.cell_size)))
+        ds = self.step_length / samples
+        curvature = tan(steer) / self.wheelbase
+        for _ in range(samples):
+            next_theta = theta + ds * curvature
+            if abs(curvature) < 1e-12:
+                x += ds * cos(theta)
+                y += ds * sin(theta)
             else:
-                r = self.wheelbase / abs(delta)
-                dtheta = self.step_length / r
-                dx = r * sin(dtheta)
-                dy = r * (1 - cos(dtheta))
-                if delta < 0:
-                    dy = -dy
-                    dtheta = -dtheta
-                yield (dx, dy, dtheta, self.step_length)
+                x += (sin(next_theta) - sin(theta)) / curvature
+                y += (cos(theta) - cos(next_theta)) / curvature
+            theta = next_theta
+            if not self._point_is_free(x, y):
+                return None
+            points.append((x, y, theta % (2 * pi)))
+        return points[-1], points
+
+    def _point_is_free(self, x, y):
+        row, column = int(y / self.cell_size), int(x / self.cell_size)
+        return (
+            0 <= row < self.rows
+            and 0 <= column < self.cols
+            and not bool(self.grid[row, column])
+        )
+
+    def _sample_segment(self, start, goal):
+        distance = float(np.hypot(goal[0] - start[0], goal[1] - start[1]))
+        samples = max(1, ceil(distance / (0.2 * self.cell_size)))
+        points = []
+        heading_delta = self._ang_diff(goal[2], start[2])
+        for index in range(1, samples + 1):
+            fraction = index / samples
+            point = (
+                start[0] + (goal[0] - start[0]) * fraction,
+                start[1] + (goal[1] - start[1]) * fraction,
+                (start[2] + heading_delta * fraction) % (2 * pi),
+            )
+            if not self._point_is_free(point[0], point[1]):
+                return None
+            points.append(point)
+        return points
 
     def plan(self, start: Tuple[float, float, float],
              goal: Tuple[float, float, float]) -> Optional[List[Tuple[float, float, float]]]:
@@ -63,6 +97,8 @@ class HybridAStarPlanner(BasePlanner):
         sx, sy, st = start
         gx, gy, gt = goal
         cs = self.cell_size
+        if not self._point_is_free(sx, sy) or not self._point_is_free(gx, gy):
+            return None
 
         g_score = {}      # (cell_r, cell_c, ti) -> float
         came_from = {}    # (cell_r, cell_c, ti) -> ((pr, pc, pti), (x, y, theta))
@@ -78,36 +114,38 @@ class HybridAStarPlanner(BasePlanner):
             _, key, state = heapq.heappop(open_set)
 
             dist = np.hypot(state[0] - gx, state[1] - gy)
-            if dist < cs * 1.5 and abs(self._ang_diff(state[2], gt)) < pi / 9:  # ~20 deg tolerance
+            goal_segment = None
+            if dist < cs * 1.5 and abs(self._ang_diff(state[2], gt)) < pi / 9:
+                goal_segment = self._sample_segment(state, goal)
+            if goal_segment is not None:
                 goal_key = (int(gy / cs), int(gx / cs), self._theta_idx(gt))
-                came_from[goal_key] = (key, state)
-                return self._reconstruct(came_from, goal_key, (gx, gy, gt))
+                came_from[goal_key] = (key, goal_segment)
+                self.expanded_count = expansions
+                return self._reconstruct(came_from, goal_key, start_state)
 
             if g_score.get(key, float("inf")) < g_score[key]:
                 continue
 
             expansions += 1
 
-            for dx, dy, dtheta, cost in self._primitives():
-                nx = state[0] + dx * cos(state[2]) - dy * sin(state[2])
-                ny = state[1] + dx * sin(state[2]) + dy * cos(state[2])
-                nt = (state[2] + dtheta) % (2 * pi)
-
+            for steer in self._primitives():
+                simulation = self._simulate_primitive(state, steer)
+                if simulation is None:
+                    continue
+                next_state, segment = simulation
+                nx, ny, nt = next_state
                 gr, gc = int(ny / cs), int(nx / cs)
-                if not (0 <= gr < self.rows and 0 <= gc < self.cols):
-                    continue
-                if self.grid[gr, gc]:
-                    continue
 
                 nkey = (gr, gc, self._theta_idx(nt))
-                tentative_g = g_score[key] + cost
+                tentative_g = g_score[key] + self.step_length
 
                 if tentative_g < g_score.get(nkey, float("inf")):
                     g_score[nkey] = tentative_g
-                    came_from[nkey] = (key, (nx, ny, nt))
+                    came_from[nkey] = (key, segment)
                     f = tentative_g + self._heuristic(nx, ny, nt, gx, gy, gt)
                     heapq.heappush(open_set, (f, nkey, (nx, ny, nt)))
 
+        self.expanded_count = expansions
         return None
 
     def _theta_idx(self, t: float) -> int:
@@ -122,9 +160,12 @@ class HybridAStarPlanner(BasePlanner):
         a = abs(self._ang_diff(theta, gt))
         return d + 0.1 * a
 
-    def _reconstruct(self, came_from, key, state):
-        path = [state]
+    def _reconstruct(self, came_from, key, start_state):
+        segments = []
         while key in came_from:
-            key, state = came_from[key]
-            path.append(state)
-        return path[::-1]
+            key, segment = came_from[key]
+            segments.append(segment)
+        path = [start_state]
+        for segment in reversed(segments):
+            path.extend(segment)
+        return path

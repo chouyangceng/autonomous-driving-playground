@@ -127,6 +127,25 @@ class TestHybridAStar:
         for pose in path:
             assert len(pose) == 3
 
+    def test_dense_primitive_check_keeps_full_path_collision_free(self):
+        grid = _simple_grid(18)
+        grid[6:12, 8] = 1
+        planner = HybridAStarPlanner(
+            grid, step_length=1.6, n_steer=7, max_expand=40000
+        )
+        path = planner.plan((3.0, 8.0, 0.0), (14.0, 8.0, 0.0))
+        assert path is not None
+        quality = evaluate_grid_path(path, grid, coordinate_order="xy")
+        assert quality.collision_free
+        assert planner.expanded_count > 0
+
+    def test_rejects_blocked_and_out_of_bounds_endpoints(self):
+        grid = _simple_grid(12)
+        grid[3, 3] = 1
+        planner = HybridAStarPlanner(grid)
+        assert planner.plan((3.0, 3.0, 0.0), (9.0, 9.0, 0.0)) is None
+        assert planner.plan((-1.0, 2.0, 0.0), (9.0, 9.0, 0.0)) is None
+
 
 class TestPRM:
     def test_builds_roadmap(self):
@@ -217,6 +236,14 @@ class TestBenchmark:
         assert not collision.collision_free
         assert collision.minimum_clearance == 0.0
 
+    def test_continuous_xy_quality_uses_half_open_grid_cells(self):
+        grid = np.zeros((8, 8), dtype=np.uint8)
+        grid[3, 5] = 1
+        quality = evaluate_grid_path(
+            [(4.1, 3.1), (4.8, 3.1)], grid, coordinate_order="xy"
+        )
+        assert quality.collision_free
+
     def test_circle_path_quality_accounts_for_obstacle_radius(self):
         obstacles = [(5.0, 5.0, 2.0)]
         safe = evaluate_circle_path([(0.0, 0.0), (0.0, 10.0)], obstacles)
@@ -225,6 +252,17 @@ class TestBenchmark:
         assert safe.collision_free
         assert collision.minimum_clearance == 0.0
         assert not collision.collision_free
+
+    def test_path_quality_accounts_for_vehicle_footprint(self):
+        circles = [(5.0, 5.0, 2.0)]
+        centerline = [(0.0, 0.0), (0.0, 10.0)]
+        point = evaluate_circle_path(centerline, circles)
+        vehicle = evaluate_circle_path(centerline, circles, footprint_radius=1.0)
+        assert point.minimum_clearance == 3.0
+        assert vehicle.minimum_clearance == 2.0
+        grid = np.zeros((12, 12), dtype=np.uint8)
+        grid[5, 5] = 1
+        assert evaluate_grid_path([(5, 3), (5, 3)], grid, footprint_radius=1.0).minimum_clearance == 1.0
 
     def test_benchmark_aggregates_quality_without_changing_success_semantics(self):
         grid = np.zeros((10, 10), dtype=np.uint8)
