@@ -6,6 +6,8 @@
 
 五种经典路径规划算法的Python实现与可视化对比——覆盖了ROS2 Nav2和自动驾驶量产系统中使用的核心算法。
 
+基准工具对重复运行报告成功率、平均耗时/方差和几何路径长度；随机规划器可指定种子，并在运行后恢复调用者的 NumPy 随机状态。
+
 Five path planning algorithms implemented in Python with visual comparison — algorithms used in ROS2 Nav2 and production autonomous driving stacks.
 
 ---

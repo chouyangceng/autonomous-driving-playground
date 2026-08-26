@@ -163,6 +163,42 @@ class TestBenchmark:
         assert m.success
         assert m.time_ms > 0
         assert m.planner == "A* (8-connected)"
+        assert m.success_rate == 1.0
+
+    def test_reports_geometric_path_cost_and_success_rate(self):
+        class AlternatingPlanner:
+            name = "alternating"
+
+            def __init__(self):
+                self.calls = 0
+
+            def plan(self, start, goal):
+                self.calls += 1
+                return [(0, 0), (3, 0), (3, 4)] if self.calls % 2 else None
+
+        m = benchmark(AlternatingPlanner(), (0, 0), (3, 4), runs=4)
+        assert m.success
+        assert m.success_rate == 0.5
+        assert m.path_cost == 7.0
+        assert m.path_cost_std == 0.0
+
+    def test_seed_is_reproducible_without_polluting_rng(self):
+        class RandomPlanner:
+            name = "random"
+
+            def plan(self, start, goal):
+                midpoint = tuple(np.random.uniform(0, 1, size=2))
+                return [start, midpoint, goal]
+
+        np.random.seed(42)
+        expected_next = np.random.random()
+        np.random.seed(42)
+        first = benchmark(RandomPlanner(), (0, 0), (1, 1), runs=3, seed=7)
+        actual_next = np.random.random()
+        second = benchmark(RandomPlanner(), (0, 0), (1, 1), runs=3, seed=7)
+        assert first.path_cost == second.path_cost
+        assert first.path_cost_std == second.path_cost_std
+        assert actual_next == expected_next
 
 
 class TestRRTStar:
